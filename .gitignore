@@ -1,0 +1,25 @@
+# Data (rebuilt by the pipeline)
+data/raw/*
+data/processed/*
+!data/**/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# DuckDB
+*.duckdb
+*.duckdb.wal
+
+# Office / Power BI temp files
+~$*
+*.pbix.bak
+
+# Secrets
+.env
+*service_account*.json
+
+# Personal brainstorm notes
+Marketing Project.docx

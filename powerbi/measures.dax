@@ -1,0 +1,196 @@
+// =====================================================================
+// Northpeak attribution report: all measures.
+//
+// HOW TO LOAD (Power BI Desktop, DAX query view):
+//   Prerequisites (see BUILD_GUIDE.md, steps 4-5):
+//     * a table named _Measures exists
+//     * the 5 what-if parameters exist with EXACTLY these names:
+//         Chg Search Shopping, Chg Retargeting, Chg Prospecting, Chg Awareness Promo, Gross Margin %
+//   1. Open DAX query view (left rail), paste this whole file.
+//   2. Click "Update model with changes" (above DEFINE) to add every measure at once.
+//   3. Press Run: the EVALUATE at the bottom prints check values to compare with
+//      BUILD_GUIDE.md ("Check numbers").
+// =====================================================================
+DEFINE
+    // ---------------------------------------------------------------
+    // 1. What the ad platforms REPORT (fct_ad_daily)
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Spend] = SUM ( fct_ad_daily[spend] )
+    MEASURE '_Measures'[Impressions] = SUM ( fct_ad_daily[impressions] )
+    MEASURE '_Measures'[Clicks] = SUM ( fct_ad_daily[clicks] )
+    MEASURE '_Measures'[CTR] = DIVIDE ( [Clicks], [Impressions] )
+    MEASURE '_Measures'[CPC] = DIVIDE ( [Spend], [Clicks] )
+    MEASURE '_Measures'[Claimed Orders] = SUM ( fct_ad_daily[platform_conversions] )
+    MEASURE '_Measures'[Claimed Revenue] = SUM ( fct_ad_daily[platform_conv_value] )
+    MEASURE '_Measures'[Claimed ROAS] = DIVIDE ( [Claimed Revenue], [Spend] )
+    MEASURE '_Measures'[Claimed CPA] = DIVIDE ( [Spend], [Claimed Orders] )
+
+    // ---------------------------------------------------------------
+    // 2. What actually HAPPENED in the store (fct_orders, fct_sessions)
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Orders] = COUNTROWS ( fct_orders )
+    MEASURE '_Measures'[Revenue] = SUM ( fct_orders[revenue_usd] )
+    MEASURE '_Measures'[AOV] = DIVIDE ( [Revenue], [Orders] )
+    MEASURE '_Measures'[Sessions] = COUNTROWS ( fct_sessions )
+    MEASURE '_Measures'[Conversion Rate] = DIVIDE ( [Orders], [Sessions] )
+    // Blended = whole-store view; use on cards without channel/campaign filters
+    MEASURE '_Measures'[MER] = DIVIDE ( [Revenue], [Spend] )
+    MEASURE '_Measures'[Blended CPA] = DIVIDE ( [Spend], [Orders] )
+    MEASURE '_Measures'[Orders Missing ID %] =
+        DIVIDE ( CALCULATE ( [Orders], fct_orders[is_missing_transaction_id] = TRUE () ), [Orders] )
+    MEASURE '_Measures'[Unassigned Session %] =
+        DIVIDE ( CALCULATE ( [Sessions], fct_sessions[session_channel] = "Unassigned" ), [Sessions] )
+
+    // ---------------------------------------------------------------
+    // 3. ATTRIBUTED results (fct_attribution_credit), driven by the model slicer
+    //    No model selected -> Data-driven (Markov)
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Selected Model] = SELECTEDVALUE ( dim_model[model_label], "Data-driven (Markov)" )
+    MEASURE '_Measures'[Attributed Orders] =
+        VAR m = SELECTEDVALUE ( dim_model[model], "markov" )
+        RETURN CALCULATE ( SUM ( fct_attribution_credit[credit] ), dim_model[model] = m )
+    MEASURE '_Measures'[Attributed Revenue] =
+        VAR m = SELECTEDVALUE ( dim_model[model], "markov" )
+        RETURN CALCULATE ( SUM ( fct_attribution_credit[revenue_credit] ), dim_model[model] = m )
+    MEASURE '_Measures'[Attributed ROAS] = DIVIDE ( [Attributed Revenue], [Spend] )
+    MEASURE '_Measures'[Attributed CPA] = DIVIDE ( [Spend], [Attributed Orders] )
+    MEASURE '_Measures'[Over-reporting x] = DIVIDE ( [Claimed Orders], [Attributed Orders] )
+    MEASURE '_Measures'[Over-claimed Orders] = [Claimed Orders] - [Attributed Orders]
+    MEASURE '_Measures'[Paid Attributed Orders] =
+        CALCULATE ( [Attributed Orders], dim_channel[is_paid] = TRUE () )
+    MEASURE '_Measures'[Paid Attributed Revenue] =
+        CALCULATE ( [Attributed Revenue], dim_channel[is_paid] = TRUE () )
+    MEASURE '_Measures'[Paid ROAS (attributed)] = DIVIDE ( [Paid Attributed Revenue], [Spend] )
+    MEASURE '_Measures'[Paid Share of Orders] =
+        DIVIDE ( [Paid Attributed Orders], CALCULATE ( [Attributed Orders], REMOVEFILTERS ( dim_channel ) ) )
+    // fixed-model versions for side-by-side comparisons
+    MEASURE '_Measures'[Last-click Orders] =
+        CALCULATE ( SUM ( fct_attribution_credit[credit] ), dim_model[model] = "last_click" )
+    MEASURE '_Measures'[Markov Orders] =
+        CALCULATE ( SUM ( fct_attribution_credit[credit] ), dim_model[model] = "markov" )
+    MEASURE '_Measures'[Markov vs Last-click %] =
+        DIVIDE ( [Markov Orders] - [Last-click Orders], [Last-click Orders] )
+    MEASURE '_Measures'[Last-click ROAS] =
+        DIVIDE ( CALCULATE ( SUM ( fct_attribution_credit[revenue_credit] ), dim_model[model] = "last_click" ), [Spend] )
+    MEASURE '_Measures'[Markov ROAS] =
+        DIVIDE ( CALCULATE ( SUM ( fct_attribution_credit[revenue_credit] ), dim_model[model] = "markov" ), [Spend] )
+
+    // Assists & Markov removal (channel-level marts)
+    MEASURE '_Measures'[Assist Ratio] =
+        DIVIDE ( SUM ( mart_channel_assists[assisted_orders] ), SUM ( mart_channel_assists[last_touch_orders] ) )
+    MEASURE '_Measures'[Assisted Orders] = SUM ( mart_channel_assists[assisted_orders] )
+    MEASURE '_Measures'[Closed Orders] = SUM ( mart_channel_assists[last_touch_orders] )
+    MEASURE '_Measures'[Removal Effect] = SUM ( mart_markov_removal[removal_effect] )
+
+    // ---------------------------------------------------------------
+    // 4. Campaign verdicts (mart_response_curves)
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Spend Elasticity] = AVERAGE ( mart_response_curves[beta] )
+    MEASURE '_Measures'[Marginal ROAS] = AVERAGE ( mart_response_curves[marginal_roas] )
+    MEASURE '_Measures'[Verdict] = SELECTEDVALUE ( mart_response_curves[verdict] )
+    // 1 = Scale, 2 = Hold, 3 = Reduce, 4 = Cut: for conditional-format rules and sorting
+    MEASURE '_Measures'[Verdict Rank] =
+        SWITCH ( [Verdict], "Scale", 1, "Hold", 2, "Reduce", 3, "Cut", 4 )
+
+    // ---------------------------------------------------------------
+    // 5. Budget simulator (what-if parameters x response curves)
+    //    revenue(new) = revenue(now) x (1 + change)^beta
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Margin] = DIVIDE ( [Gross Margin % Value], 100 )
+    MEASURE '_Measures'[Current Spend] = SUM ( mart_response_curves[spend] )
+    MEASURE '_Measures'[Current Revenue] = SUM ( mart_response_curves[revenue] )
+    MEASURE '_Measures'[Current Profit] = [Current Revenue] * [Margin] - [Current Spend]
+    MEASURE '_Measures'[Sim Spend] =
+        SUMX (
+            mart_response_curves,
+            VAR chg =
+                SWITCH (
+                    mart_response_curves[budget_group],
+                    "Search & Shopping", [Chg Search Shopping Value],
+                    "Retargeting", [Chg Retargeting Value],
+                    "Prospecting", [Chg Prospecting Value],
+                    "Awareness & Promo", [Chg Awareness Promo Value],
+                    0
+                ) / 100
+            RETURN mart_response_curves[spend] * ( 1 + chg )
+        )
+    MEASURE '_Measures'[Sim Revenue] =
+        SUMX (
+            mart_response_curves,
+            VAR chg =
+                SWITCH (
+                    mart_response_curves[budget_group],
+                    "Search & Shopping", [Chg Search Shopping Value],
+                    "Retargeting", [Chg Retargeting Value],
+                    "Prospecting", [Chg Prospecting Value],
+                    "Awareness & Promo", [Chg Awareness Promo Value],
+                    0
+                ) / 100
+            RETURN mart_response_curves[revenue] * POWER ( MAX ( 1 + chg, 0 ), mart_response_curves[beta] )
+        )
+    MEASURE '_Measures'[Sim Profit] = [Sim Revenue] * [Margin] - [Sim Spend]
+    MEASURE '_Measures'[Sim ROAS] = DIVIDE ( [Sim Revenue], [Sim Spend] )
+    MEASURE '_Measures'[Sim Spend Change] = [Sim Spend] - [Current Spend]
+    MEASURE '_Measures'[Sim Revenue Change] = [Sim Revenue] - [Current Revenue]
+    MEASURE '_Measures'[Sim Profit Change] = [Sim Profit] - [Current Profit]
+    MEASURE '_Measures'[Sim Cap Warning] =
+        VAR overCap =
+            COUNTROWS (
+                FILTER (
+                    mart_response_curves,
+                    VAR chg =
+                        SWITCH (
+                            mart_response_curves[budget_group],
+                            "Search & Shopping", [Chg Search Shopping Value],
+                            "Retargeting", [Chg Retargeting Value],
+                            "Prospecting", [Chg Prospecting Value],
+                            "Awareness & Promo", [Chg Awareness Promo Value],
+                            0
+                        ) / 100
+                    RETURN 1 + chg > mart_response_curves[max_multiplier]
+                )
+            )
+        RETURN
+            IF (
+                overCap > 0,
+                "⚠ " & overCap & " campaign(s) pushed past their realistic ceiling (search volume / audience size). Treat the forecast as optimistic.",
+                "All campaigns within realistic ceilings."
+            )
+
+    // Pre-computed scenarios (mart_budget_scenarios, 50% margin)
+    MEASURE '_Measures'[Scenario Spend] = SUM ( mart_budget_scenarios[spend] )
+    MEASURE '_Measures'[Scenario Revenue] = SUM ( mart_budget_scenarios[predicted_revenue] )
+    MEASURE '_Measures'[Scenario Profit] = SUM ( mart_budget_scenarios[predicted_contribution_profit] )
+    MEASURE '_Measures'[Scenario Spend Change] = SUM ( mart_budget_scenarios[spend_change] )
+    MEASURE '_Measures'[Scenario Profit vs Current] =
+        [Scenario Profit]
+            - CALCULATE ( [Scenario Profit], mart_budget_scenarios[scenario] = "1. Current" )
+
+    // Response-curve chart (mart_response_curve_points)
+    MEASURE '_Measures'[Curve Revenue] = SUM ( mart_response_curve_points[predicted_revenue] )
+    MEASURE '_Measures'[Break-even Revenue] = DIVIDE ( SUM ( mart_response_curve_points[spend] ), [Margin] )
+
+    // ---------------------------------------------------------------
+    // 6. Titles that react to slicers
+    // ---------------------------------------------------------------
+    MEASURE '_Measures'[Title Attribution] = "Orders credited to each channel: " & [Selected Model]
+    MEASURE '_Measures'[Headline Over-reporting] =
+        "Platforms claim " & FORMAT ( [Claimed Orders], "#,0" ) & " orders; the store data credits paid media with "
+            & FORMAT ( [Paid Attributed Orders], "#,0" ) & " ("
+            & FORMAT ( DIVIDE ( [Claimed Orders], [Paid Attributed Orders] ), "0.0" ) & "x over-reported)"
+
+// ---------------------------------------------------------------------
+// Check numbers: compare with BUILD_GUIDE.md
+// ---------------------------------------------------------------------
+EVALUATE
+ROW (
+    "Spend", [Spend],
+    "Claimed Orders", [Claimed Orders],
+    "Claimed ROAS", [Claimed ROAS],
+    "Orders", [Orders],
+    "Revenue", [Revenue],
+    "MER", [MER],
+    "Paid Attributed Orders (Markov)", [Paid Attributed Orders],
+    "Paid ROAS (Markov)", [Paid ROAS (attributed)],
+    "Current Profit (50%)", [Current Profit]
+)
